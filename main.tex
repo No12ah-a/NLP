@@ -512,6 +512,35 @@ total epochs $T$, iterations $I$
 \end{algorithmic}
 \end{algorithm}
 
+\begin{algorithm}[!t]
+\caption{Safe SSL for AGNews Text Classification (DistilBERT)}
+\label{alg:nlp_ext}
+\begin{algorithmic}[1]
+\Require $\DL$ (600 labeled), $\DU$ ($\sim$119K unlabeled),
+mismatch ratio $\rho \in \{0.4, 0.6\}$
+\Ensure Seen-class text classifier
+\State Load \texttt{distilbert-base-uncased}; freeze backbone
+\State Initialize 2-layer classification head for $K=3$ seen classes
+\For{epoch $= 1$ to $5$} \Comment{Phase 1: head only}
+\For{each batch $B \subset \DU$}
+\State $\text{logits} \gets f_\theta(\text{tokenize}(x))$ for $x \in B$
+\State Compute $EED(x)$ from logits using Eqs.~\eqref{eq:energy}--\eqref{eq:eed}
+\State Select $\Dsc, \Duc$ using $\tau_1, \tau_2$
+\State Compute $L = \LCE + \lambda_1\LWCBE + \lambda_2\LUEC$
+\State Update classification head via Adam
+\EndFor
+\EndFor
+\State Unfreeze top-3 BERT layers; reduce lr to $5\times 10^{-5}$
+\For{epoch $= 6$ to $30$} \Comment{Phase 2: joint fine-tuning}
+\For{each batch $B \subset \DU$}
+\State Repeat EED, set selection, and loss steps above
+\State Update backbone (top-3 layers) + head via Adam
+\EndFor
+\State Evaluate on test set; record seen-class accuracy
+\EndFor
+\end{algorithmic}
+\end{algorithm}
+
 % ============================================================
 \section{Contribution 2: Extending Safe SSL to Text Classification}
 \label{sec:nlp}
@@ -575,35 +604,6 @@ to the classification objective.
 The loss function during Phase~2 is the full
 $L = \LCE + \lambda_1 \LWCBE + \lambda_2 \LUEC$ with fixed hyperparameters
 $\tau_1 = 0.6$, $\tau_2 = 0.1$, $\lambda_1 = 0.3$, $\lambda_2 = 0.05$.
-
-\begin{algorithm}[!t]
-\caption{Safe SSL for AGNews Text Classification (DistilBERT)}
-\label{alg:nlp_ext}
-\begin{algorithmic}[1]
-\Require $\DL$ (600 labeled), $\DU$ ($\sim$119K unlabeled),
-mismatch ratio $\rho \in \{0.4, 0.6\}$
-\Ensure Seen-class text classifier
-\State Load \texttt{distilbert-base-uncased}; freeze backbone
-\State Initialize 2-layer classification head for $K=3$ seen classes
-\For{epoch $= 1$ to $5$} \Comment{Phase 1: head only}
-\For{each batch $B \subset \DU$}
-\State $\text{logits} \gets f_\theta(\text{tokenize}(x))$ for $x \in B$
-\State Compute $EED(x)$ from logits using Eqs.~\eqref{eq:energy}--\eqref{eq:eed}
-\State Select $\Dsc, \Duc$ using $\tau_1, \tau_2$
-\State Compute $L = \LCE + \lambda_1\LWCBE + \lambda_2\LUEC$
-\State Update classification head via Adam
-\EndFor
-\EndFor
-\State Unfreeze top-3 BERT layers; reduce lr to $5\times 10^{-5}$
-\For{epoch $= 6$ to $30$} \Comment{Phase 2: joint fine-tuning}
-\For{each batch $B \subset \DU$}
-\State Repeat EED, set selection, and loss steps above
-\State Update backbone (top-3 layers) + head via Adam
-\EndFor
-\State Evaluate on test set; record seen-class accuracy
-\EndFor
-\end{algorithmic}
-\end{algorithm}
 
 % ============================================================
 \section{Experiments}
