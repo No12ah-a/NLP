@@ -290,11 +290,11 @@ with a KL divergence term between the teacher's soft output and the student's
 soft output:
 \begin{equation}
 \begin{split}
-\mathcal{L}_{\text{WCBE}} = \frac{1}{|\mathcal{D}_{sc}|}
+\mathcal{L}_{\text{WCBE}} &= \frac{1}{|\mathcal{D}_{sc}|}
 \sum_{x^u_j \in \mathcal{D}_{sc}}
 \omega(x^u_j) \Bigl[
-&-\tilde{y}^u_j \log \tilde{\eta}(f(x^u_j)) \\
-&+ \tilde{p}^u_j \log \frac{\tilde{p}^u_j}
+-\tilde{y}^u_j \log \tilde{\eta}(f(x^u_j)) \\
+&\quad + \tilde{p}^u_j \log \frac{\tilde{p}^u_j}
 {\tilde{\eta}(f(x^u_j))}
 \Bigr]
 \end{split}
@@ -407,15 +407,15 @@ We formalized the MDP as follows:
 
 \paragraph{State space}
 The agent observes a 6-dimensional state vector $s_t$ at each epoch $t$, shown
-in Table~\ref{tab:state_space}. The first two dimensions (\textt{eed\_mean},
-\textt{eed\_std}) describe the shape of the EED distribution across all
-unlabeled samples. The third dimension (\textt{sc\_ratio}) shows how many
+in Table~\ref{tab:state_space}. The first two dimensions (\texttt{eed\_mean},
+\texttt{eed\_std}) describe the shape of the EED distribution across all
+unlabeled samples. The third dimension (\texttt{sc\_ratio}) shows how many
 samples went to the seen-class set relative to the unseen-class set, which
 indicates whether thresholds are too tight or too loose. The fourth dimension
-(\textt{val\_acc}) is the most recent validation accuracy, updated every
-10~epochs. The fifth dimension (\textt{contam}) is the fraction of unseen-class
+(\texttt{val\_acc}) is the most recent validation accuracy, updated every
+10~epochs. The fifth dimension (\texttt{contam}) is the fraction of unseen-class
 samples in $D_{sc}$, which directly measures filtering quality. The sixth
-dimension (\textt{epoch\_frac}) is the normalised training progress $t/T$,
+dimension (\texttt{epoch\_frac}) is the normalised training progress $t/T$,
 so the agent can behave differently early and late in training.
 
 \begin{table}[!t]
@@ -490,22 +490,22 @@ up while keeping contamination low.
 \Require Labeled data $\DL$, unlabeled data $\DU$,
 total epochs $T$, iterations $I$
 \Ensure Trained student model $\theta_s$, saved RL policy
-\State Initialize PPO agent: \textt{rl\_agent $\gets$ RLParamAgent()}
+\State Initialize PPO agent: \texttt{rl\_agent $\gets$ RLParamAgent()}
 \State Pre-train teacher model $\theta_t$ on $\DL$ using $\LCE$
 \For{iteration $i = 1$ to $I$}
 \For{epoch $t = 1$ to $T$}
-\State $(\tau_1,\tau_2,\lambda_1,\lambda_2) \gets \textt{rl\_agent.act()}$
+\State $(\tau_1,\tau_2,\lambda_1,\lambda_2) \gets \texttt{rl\_agent.act()}$
 \State Compute $EED$ scores for all $x^u \in \DU$ using $\theta_t$
 \State Select $\Dsc$ and $\Duc$ via Eq.~\eqref{eq:sets}
 \State Compute full loss $L$ via Eq.~\eqref{eq:total_loss}
 \State Update $\theta_s \leftarrow \mathrm{SGD}$ with loss $L$
-\State \textt{stats} $\gets$ \{eed\_mean, eed\_std, sc\_ratio, contam\}
+\State \texttt{stats} $\gets$ \{eed\_mean, eed\_std, sc\_ratio, contam\}
 \If{$t \bmod 10 = 0$}
-\State Evaluate $\theta_s$ on validation set; record \textt{val\_acc}
+\State Evaluate $\theta_s$ on validation set; record \texttt{val\_acc}
 \EndIf
-\State \textt{rl\_agent.update\_state(stats, val\_acc, $t/T$)}
-\State \textt{rl\_agent.observe\_reward($\Delta$acc, contam)}
-\State \textt{rl\_agent.learn\_step()} \Comment{PPO update every n\_steps}
+\State \texttt{rl\_agent.update\_state(stats, val\_acc, $t/T$)}
+\State \texttt{rl\_agent.observe\_reward($\Delta$acc, contam)}
+\State \texttt{rl\_agent.learn\_step()} \Comment{PPO update every n\_steps}
 \EndFor
 \State Update $\theta_t \leftarrow$ EMA($\theta_t$, $\theta_s$)
 \EndFor
@@ -565,7 +565,7 @@ head time to build a reasonable mapping from BERT embeddings to the seen classes
 before any backbone weights change.
 
 \item \textbf{Phase 2 (Epochs 6--30):} The top three transformer layers of
-DistilBERT (layers 3, 4, 5 out of 6) are unfrozen and fine-tuned together withKeeping the lower layers frozen keeps the syntactic representations from pre-training while letting the semantic features change to fit the task.
+DistilBERT (layers 3, 4, 5 out of 6) are unfrozen and fine-tuned together with the classification head. Keeping the lower layers frozen keeps the syntactic representations from pre-training while letting the semantic features change to fit the task.
 The change from one phase to the next causes a short drop in accuracy (see Fig. 3) as the newly unfrozen layers get used to the classification goal.
 \end{itemize}
 
@@ -583,7 +583,7 @@ $\tau_1 = 0.6$, $\tau_2 = 0.1$, $\lambda_1 = 0.3$, $\lambda_2 = 0.05$.
 \Require $\DL$ (600 labeled), $\DU$ ($\sim$119K unlabeled),
 mismatch ratio $\rho \in \{0.4, 0.6\}$
 \Ensure Seen-class text classifier
-\State Load \textt{distilbert-base-uncased}; freeze backbone
+\State Load \texttt{distilbert-base-uncased}; freeze backbone
 \State Initialize 2-layer classification head for $K=3$ seen classes
 \For{epoch $= 1$ to $5$} \Comment{Phase 1: head only}
 \For{each batch $B \subset \DU$}
@@ -661,7 +661,7 @@ a consistently higher accuracy throughout the mismatch range from 0\% to
 \midrule
 Supervised only    & 82.1 & 79.8 & 76.3 & ---    \\
 FixMatch~\cite{sohn2020fixmatch}                    & 84.3 & 81.5 & 78.2 & Manual \\
-DS$^3$L~\cite{guo2020safe}                    & 85.0 & 82.7 & 80.4 & Manual \\
+DS$^3$L~\cite{guo2020ds3l}                    & 85.0 & 82.7 & 80.4 & Manual \\
 SAFE-STUDENT~\cite{he2022safe}                    & 86.9 & 84.5 & 83.8 & Manual \\
 SAFER-STUDENT~\cite{he2024safer}                    & 88.5 & 86.1 & 85.4 & Manual \\
 \textbf{Ours (RL-Tuned)} & \textbf{89.2} & \textbf{87.5} & \textbf{85.4}                    & \textbf{Auto}  \\
@@ -955,11 +955,6 @@ L.~Guo, Z.~Zhang, Y.~Jiang, Y.~Li, and Z.~Zhou,
 in \emph{Proc.\ ICML}, 2020, pp.~3897--3906.
 
 
-\bibitem{guo2020safe}
-L.~Guo, Z.~Zhang, Y.~Jiang, Y.~Li, and Z.~Zhou,
-``Safe deep semi-supervised learning for unseen-class unlabeled data,''
-in \textit{Proc.\ ICML}, 2020, pp.~3897--3906.
-
 \bibitem{he2022safe}
 R.~He, Z.~Han, X.~Lu, and Y.~Yin,
 ``SAFE-STUDENT for safe deep semi-supervised learning with unseen-class
@@ -1016,15 +1011,10 @@ A.~Raffin \textit{et al.},
 ``Stable-Baselines3: Reliable reinforcement learning implementations,''
 \textit{J.\ Mach.\ Learn.\ Res.}, vol.~22, no.~268, pp.~1--8, 2021.
 
-\bibitem{agnews}
+\bibitem{zhang2015agnews}
 X.~Zhang, J.~Zhao, and Y.~LeCun,
 ``Character-level convolutional networks for text classification,''
 in \textit{Proc.\ NeurIPS}, 2015, pp.~649--657.
-
-\bibitem{xu2019learning}
-J.~Xu, Y.~Du, Y.~Li, and Z.~Zhu,
-``Learning to explore via meta-policy gradient,''
-arXiv:1811.12112, 2019.
 
 \bibitem{xu2018lr}
 J.~Xu, Y.~Du, Y.~Li, and Z.~Zhu,
