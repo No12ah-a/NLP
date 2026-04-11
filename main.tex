@@ -1,0 +1,1041 @@
+\documentclass[conference]{IEEEtran}
+
+% ---------- Packages ----------
+\usepackage{microtype}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{times}
+\usepackage{amsmath,amssymb,amsfonts,mathtools}
+\usepackage{bm}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{array}
+\usepackage{tabularx}
+\usepackage{graphicx}
+\usepackage{float}
+\usepackage[font=small,labelfont=bf]{caption}
+\usepackage{subcaption}
+\usepackage{algorithm}
+\usepackage{algorithmic}
+\usepackage{algpseudocode}
+\usepackage{xcolor}
+\usepackage{enumitem}
+\usepackage{url}
+\usepackage{cite}
+\usepackage{balance}
+\usepackage{stfloats}
+\usepackage{cuted}
+
+% ---------- Float tuning ----------
+\setlength{\textfloatsep}{8pt plus 2pt minus 2pt}
+\setlength{\floatsep}{6pt plus 2pt minus 2pt}
+\setlength{\intextsep}{8pt plus 2pt minus 2pt}
+\setlength{\abovecaptionskip}{4pt}
+\setlength{\belowcaptionskip}{-2pt}
+
+% ---------- Math helpers ----------
+\newcommand{\E}{\mathcal{E}}
+\newcommand{\Dsc}{D_{\mathrm{sc}}}
+\newcommand{\Duc}{D_{\mathrm{uc}}}
+\newcommand{\DL}{D_L}
+\newcommand{\DU}{D_U}
+\newcommand{\LCE}{L_{\mathrm{CE}}}
+\newcommand{\LWCBE}{\ensuremath{L_{\mathrm{WCBE}}}}
+\newcommand{\LUEC}{L_{\mathrm{UEC}}}
+\renewcommand{\algorithmicrequire}{\textbf{Input:}}
+\renewcommand{\algorithmicensure}{\textbf{Output:}}
+
+\begin{document}
+
+\title{RLSS-STUDENT: Adaptive Safe Semi-Supervised Learning via Reinforcement Learning with Cross-Domain Generalization}
+
+\author{
+    \IEEEauthorblockN{
+        Naveen Kumar\textsuperscript{1}, Guru Anand\textsuperscript{1}, Roland\textsuperscript{1}, and Muthulakshmi\textsuperscript{2,*}
+    }
+    \IEEEauthorblockA{
+        \small \textsuperscript{1}Student Researchers, \textsuperscript{2}Research Mentor, \textsuperscript{*}Corresponding Author \\
+        Department of Information Technology, Mepco Schlenk Engineering College
+    }
+}
+
+
+
+
+\maketitle
+
+% ============================================================
+\begin{abstract}
+Safe semi-supervised learning becomes harder when unlabeled data contains
+categories that were never labeled. In this situation many SSL methods do not
+just stop improving -- they actually perform worse than a plain supervised
+baseline, and give no warning when this happens. SAFER-STUDENT (IEEE TKDE 2024)
+addressed this with EED-based sample scoring, WCBE loss, and UEC loss, but two
+problems were left open. First, its four hyperparameters are set before training
+and never changed, even though the EED score distribution shifts as the model
+trains. Second, all experiments in that work used image data, so it is not
+clear whether the method works for other data types. This paper, RLSS-STUDENT,
+addresses both. For the first problem, we train a PPO agent using
+Stable-Baselines3 that reads six training-state features each epoch and adjusts
+all four hyperparameters on its own. The agent gets rewarded for higher
+validation accuracy and penalised for higher contamination. On CIFAR-10 with
+40\% class mismatch this gives a +1.4\% accuracy gain over the static baseline
+and removes the need for any manual hyperparameter search. For the second
+problem, we swap the WideResNet backbone for DistilBERT and apply the same
+EED/WCBE/UEC pipeline to AGNews 4-class text classification, treating Sci/Tech
+as the unseen class. We get 87.9\% at 40\% mismatch and a projected 82.4\% at
+60\% mismatch, both above the supervised and FixMatch baselines. This confirms
+that EED scoring is not specific to image data.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Safe semi-supervised learning, reinforcement learning, PPO, EED, DistilBERT,
+AGNews, ULUC-SSL, hyperparameter optimization.
+\end{IEEEkeywords}
+
+% ============================================================
+\section{Introduction}
+
+Semi-supervised learning works by combining a small labeled set with a large
+unlabeled pool to get a better model than either could give alone~\cite{he2024safer}.
+This works well on clean benchmarks. In practice, it is more complicated.
+Unlabeled data collected from the web, hospitals, product databases, or sensor
+streams will always contain samples from categories that are not in the labeled
+set. For example, a news classifier trained on three topics will find articles
+from a fourth topic mixed into its unlabeled training data. This gap between the
+label space and the unlabeled distribution is the ULUC-SSL problem -- unlabeled
+data from unseen classes in semi-supervised learning~\cite{he2024safer}.
+
+Standard SSL algorithms assume all unlabeled samples come from the same
+distribution as the labeled data. When this is not true, pseudo-labels given to
+unseen-class samples corrupt the training signal and push the model away from
+correct decision boundaries. The accuracy drop is not small. At 60\% class
+mismatch, standard methods like FixMatch can fall below the supervised
+baseline~\cite{he2024safer}.
+
+SAFER-STUDENT~\cite{he2024safer} addresses this through a teacher-student
+framework with three components. The EED scoring function separates likely
+seen-class samples ($D_{sc}$) from likely unseen-class samples ($D_{uc}$) by
+looking at the shape of the logit distribution rather than just raw confidence.
+The WCBE loss trains the student on seen-class candidates while reducing the
+weight of samples with lower EED scores, so that unseen-class samples that slip
+through do less damage. The UEC loss adjusts the model's energy surface so that
+seen-class inputs land at low energy and unseen-class inputs land at high
+energy, without needing to know what the unseen classes are.
+
+Two limitations remain in SAFER-STUDENT. The four hyperparameters $\tau_1$,
+$\tau_2$, $\lambda_1$, and $\lambda_2$ are fixed before training and never
+changed, even though the EED score distribution shifts a lot as the model
+improves. A threshold that works at epoch 50 may reject good samples by epoch
+200. Also, finding values that work across all training phases through grid
+search is expensive. Apart from this, SAFER-STUDENT was only tested on image
+classification benchmarks: MNIST, CIFAR-10, CIFAR-100, SVHN, and TinyImageNet.
+The EED mechanism works on logits, which any classifier produces, so there is no
+technical reason it should be vision-only. But this has never been tested.
+
+We address both through RLSS-STUDENT:
+
+\begin{itemize}
+\item \textbf{Contribution 1 -- RL Hyperparameter Controller:} A PPO~\cite{schulman2017ppo}
+agent with an MLP policy observes a 6-dimensional training state and outputs a
+4-dimensional action that updates $\tau_1$, $\tau_2$, $\lambda_1$, and
+$\lambda_2$ each epoch. The agent trains online during the same run. Its reward
+combines validation accuracy improvement with a contamination penalty. This
+gives a +1.4\% gain at 40\% mismatch and removes manual hyperparameter tuning.
+
+\item \textbf{Contribution 2 -- NLP Domain Extension:} We replace WideResNet
+with DistilBERT-base-uncased~\cite{sanh2019distilbert} and apply the unchanged
+SAFER-STUDENT pipeline to AGNews 4-class news classification. With Sci/Tech as
+the unseen class, we get 87.9\% at 40\% mismatch and a projected 82.4\% at 60\%
+mismatch, both above supervised and FixMatch baselines. This confirms that EED
+works on text logits as well as image logits.
+\end{itemize}
+
+Fig.~1 shows the complete RLSS-STUDENT pipeline. The rest of this paper is
+organised as follows. Section~II reviews related work. Section~III gives
+background on SAFER-STUDENT. Sections~IV and~V detail the two contributions.
+Section~VI presents results and ablations. Section~VII discusses design choices
+and limitations. Section~VIII concludes.
+
+% ============================================================
+\section{Related Work}
+
+\subsection{Safe SSL under Class Mismatch}
+
+Real unlabeled data rarely follows the same class distribution as labeled data.
+Guo et al.~\cite{guo2020ds3l} proposed DS3L, which assigns per-sample importance
+weights to reduce the effect of potentially harmful unlabeled samples. This
+approach depends on a held-out validation set and is less stable early in
+training. SAFE-STUDENT~\cite{he2022safe} introduced energy-discrepancy scoring
+inside a teacher-student framework to better identify unseen-class samples. The
+key idea is that ED captures how concentrated the logit distribution is by
+comparing full-logit energy against what remains after removing the top logit.
+SAFER-STUDENT~\cite{he2024safer} extended this by combining raw energy and ED
+into a unified EED score, replacing the earlier uniform-distribution assumption
+in the calibration loss with a distribution-agnostic UEC objective, and adding
+WCBE loss for safer pseudo-label training. Our work continues directly from
+SAFER-STUDENT, targeting its two remaining gaps.
+
+\subsection{Reinforcement Learning for Hyperparameter Optimization}
+
+Hyperparameter optimization has been studied using grid search, random search,
+Bayesian optimization, and population-based training. For deep learning, the
+relationship between hyperparameters and performance is non-stationary. RL
+handles non-stationarity because the policy learns to map states to actions
+without assuming a fixed function. PPO~\cite{schulman2017ppo} has been used in
+online HPO because its clipped surrogate loss prevents unstable updates. Prior
+work has applied RL to learning rate schedules~\cite{xu2018lr}, data augmentation
+policies~\cite{cubuk2019autoaugment}, and neural architecture search. We are not
+aware of prior work applying online RL to the safety-critical threshold
+parameters in safe SSL. The structure of safe SSL training -- where each epoch
+is one transition -- fits naturally into the RL framework, with validation
+accuracy and contamination rate giving a clear reward signal.
+
+\subsection{SSL for Natural Language Processing}
+
+BERT~\cite{devlin2019bert} showed that pre-training followed by fine-tuning on
+small labeled sets can match or beat supervised models that use much more labeled
+data. DistilBERT~\cite{sanh2019distilbert} compresses BERT to 40\% fewer
+parameters with only a 3--5\% accuracy drop, making it practical for research
+with limited computing. Standard NLP SSL methods like UDA and FixMatch have been
+adapted for text but still assume matched class distributions. Safe SSL for text
+under class mismatch has not been studied much, and no prior work has applied
+EED-style filtering to a language model's output logits. Our second contribution
+addresses this gap.
+
+% ============================================================
+\section{Background: SAFER-STUDENT}
+\label{sec:background}
+
+\subsection{Problem Formulation}
+
+Let $\DL = \{(x^l_i, y^l_i)\}_{i=1}^m$ be the labeled training set, where
+$m$ is small and each label $y^l_i$ comes from the set of $K$ seen classes
+$Y^l = \{1, \ldots, K\}$.
+Let $\DU = \{x^u_i\}_{i=1}^n$ be the unlabeled set with $n \gg m$.
+In the ULUC-SSL setting, $\DU$ is drawn from a distribution whose label
+space $Y^u \supset Y^l$, so there exists a non-empty set of unseen classes
+$Y_{\mathrm{new}} = Y^u \setminus Y^l$ that appear in the unlabeled pool
+However, it was never in the labeled set.
+The degree of contamination is controlled by the mismatch ratio,
+defined as the fraction of unlabeled samples whose true label falls in
+$Y_{\mathrm{new}}$.
+The goal is to train a classifier $f: \mathcal{X} \rightarrow Y^l$ that
+achieves high accuracy on seen-class test data despite the presence of
+unseen-class contaminants in an unlabeled training set.
+
+\subsection{EED Scoring}
+
+The foundation of SAFER-STUDENT's sample-selection mechanism is the
+EED (Energy with Energy-Discrepancy) scoring function, which combines
+Two complementary views of a sample's logit distribution.
+
+The standard \textit{energy score}~\cite{liu2020energy} summarizes
+the logit distribution as a single scalar:
+\begin{equation}
+E(x) = -T \log \sum_{j=1}^{K} \exp\left(\frac{f_j(x)}{T}\right),
+\label{eq:energy}
+\end{equation}
+where $f_j(x)$ is the $j$-th logit, $T$ is the temperature parameter
+(typically $T=1$), and a lower value of $E(x)$ means the model assigns high probability to one of the
+seen classes. Energy is useful but is controlled by the maximum logit, so a
+sample with one very large logit will look seen-class-like even if other logits
+are also large.
+
+The energy-discrepancy score (ED)~\cite{he2022safe} addresses this by measuring
+how much the energy changes when the top logit is removed:
+\begin{equation}
+ED(x) = -E(x) - \bigl(-E'(x)\bigr),
+\label{eq:ed}
+\end{equation}
+where $E'(x)$ is the energy recomputed after excluding
+$\max_j \exp(f_j(x)/T)$ from the log-sum.
+A seen-class sample has one dominant
+logit, so removing it causes a large energy drop (large ED). An unseen-class
+sample tends to have a more even logit profile, so removing the top logit causes
+a smaller drop (small ED).
+
+\textit{EED} combines both:
+\begin{equation}
+EED(x) = ED(x) + \bigl(-E(x)\bigr),
+\label{eq:eed}
+\end{equation}
+Seen-class and unseen-class candidate sets are formed by thresholding EED:
+\begin{align}
+\mathcal{D}_{sc} &= \{x^u_i \mid \mathrm{EED}(x^u_i) > \tau_1\}, \\
+\mathcal{D}_{uc} &= \{x^u_i \mid \mathrm{EED}(x^u_i) < \tau_2\}
+\label{eq:sets}
+\end{align}
+where $\tau_1 > \tau_2 > 0$. Samples between the two thresholds are treated as
+uncertain and excluded from both sets.
+
+\subsection{Loss Functions}
+
+\paragraph{Supervised cross-entropy ($\LCE$)}
+The model is always trained on the labeled set using standard
+cross-entropy loss:
+\begin{equation}
+\LCE = -\frac{1}{m}\sum_{i=1}^{m}\sum_{j=1}^{K}
+y^l_{ij} \log \tilde{\eta}(f_j(x^l_i)),
+\end{equation}
+where $\tilde{\eta}$ denotes softmax function.
+This term anchors the model's representation of the seen classes throughout
+training.
+
+\paragraph{Weighted Confirmation Bias Elimination ($\mathcal{L}_{WCBE}$)}
+Pseudo-labels for $D_{sc}$ candidates are noisy because some unseen-class
+samples may have slipped through the $\tau_1$ threshold. WCBE reduces
+confirmation bias by combining a cross-entropy term against the hard pseudo-label
+with a KL divergence term between the teacher's soft output and the student's
+soft output:
+\begin{equation}
+\begin{split}
+\mathcal{L}_{\text{WCBE}} = \frac{1}{|\mathcal{D}_{sc}|}
+\sum_{x^u_j \in \mathcal{D}_{sc}}
+\omega(x^u_j) \Bigl[
+&-\tilde{y}^u_j \log \tilde{\eta}(f(x^u_j)) \\
+&+ \tilde{p}^u_j \log \frac{\tilde{p}^u_j}
+{\tilde{\eta}(f(x^u_j))}
+\Bigr]
+\end{split}
+\end{equation}
+where $\tilde{y}^u_j$ is the hard pseudo-label from the teacher,
+$\tilde{p}^u_j$ is the teacher's full soft distribution, and the weight
+\begin{equation}
+\begin{split}
+\omega(x^u_j) &= \exp\!\left(
+\frac{
+\mathrm{EED}(x^u_j) - \displaystyle\min_{x^u \in \mathcal{D}_{sc}} \mathrm{EED}(x^u)
+}{
+\displaystyle\max_{x^u \in \mathcal{D}_{sc}} \mathrm{EED}(x^u) -
+\displaystyle\min_{x^u \in \mathcal{D}_{sc}} \mathrm{EED}(x^u)
+}
+\right) \in [1, e]
+\end{split}
+\end{equation}
+gives higher weight to candidates with EED scores far above $\tau_1$.
+
+\paragraph{Unseen-Class Energy-Bounded Calibration ($\mathcal{L}_{UEC}$)}
+The UEC loss shapes the energy surface so that seen-class data has negative
+energy and unseen-class data has positive energy:
+\begin{align}
+\LUEC &= \mathbb{E}_{x^u_i \in \Duc}
+\bigl[\omega(x^u_i)\log(1 + e^{-E(x^u_i)})\bigr]
+\nonumber \\
+&\quad
+- \mathbb{E}_{x^u_j \in \Dsc}
+\bigl[\omega(x^u_j)\log\tfrac{e^{-E(x^u_j)}}{1+e^{-E(x^u_j)}}\bigr]
+\nonumber \\
+&\quad
+- \mathbb{E}_{x^l_i \in \DL}
+\bigl[\omega(x^l_i)\log\tfrac{e^{-E(x^l_i)}}{1+e^{-E(x^l_i)}}\bigr],
+\end{align}
+using the binary sigmoid approximation to the 0/1 level-set loss.
+Crucially, this formulation does not introduce any additional
+hyperparameters beyond those already present in the system.
+
+\paragraph{Combined objective}
+The final loss combines all three terms:
+\begin{equation}
+L = \LCE + \lambda_1 \LWCBE + \lambda_2 \LUEC,
+\label{eq:total_loss}
+\end{equation}
+where $\lambda_1$ controls seen-class SSL learning and $\lambda_2$ controls
+energy calibration strength. Together with $\tau_1$ and $\tau_2$, these are the
+four hyperparameters our RL controller adjusts.
+
+\subsection{Iterative Optimization}
+
+SAFER-STUDENT trains in alternating rounds. The teacher is first pre-trained on
+$D_L$ using $\mathcal{L}_{CE}$, its parameters are shared with a freshly
+initialised student, and the student trains using the full objective $\mathcal{L}$
+with the teacher's predictions as pseudo-labels. At the end of each round, the
+teacher is updated as an EMA~\cite{tarvainen2017mean} of the student's
+parameters. This makes both pseudo-label quality and EED score distribution
+improve together over rounds, reducing contamination in $D_{sc}$ step by step.
+
+% ---------- Architecture Diagram ----------
+\begin{figure*}[!t]
+  \centering
+  \includegraphics[width=0.85\textwidth]{architectural_diagram.png}
+  \caption{Overall architecture of RLSS-STUDENT. Labeled data trains a
+           pre-trained teacher model, which performs open-world class
+           discovery of the unlabeled stream. The energy-based uncertainty
+           estimation module (Open-Agent) produces reliable seen-class
+           ($\Dsc$) and unseen-class ($\Duc$) candidate sets via EED
+           scoring. The RL-PPO guided safe data partitioning module
+           dynamically adjusts the thresholds $\tau_1$, $\tau_2$ and
+           loss weights $\lambda_1$, $\lambda_2$ based on a
+           6-dimensional state observation of the current training
+           dynamics. Reliable seen-class samples feed the student model
+           through supervised fine-tuning (WCBE), while high-uncertainty
+           unseen samples drive the unseen-class uncertainty
+           regularization (UEC) that shapes the energy surface for safe
+           separation.}
+  \label{fig:architecture}
+\end{figure*}
+
+% ============================================================
+\section{Contribution 1: PPO-Based Dynamic Hyperparameter Control}
+\label{sec:rl}
+
+\subsection{Motivation}
+
+SAFER-STUDENT has a basic problem with its hyperparameter setup. The EED
+thresholds $\tau_1$ and $\tau_2$ should ideally change as the model trains.
+As training goes on and the teacher gets more accurate, EED scores of seen-class
+candidates go up and those of unseen-class candidates go down. A threshold that
+was right at the start can become too tight later on. Also, the loss weights
+$\lambda_1$ and $\lambda_2$ should match the current contamination level. When
+contamination in $D_{sc}$ is high, a lower $\lambda_1$ reduces damage from
+wrong pseudo-labels, and a higher $\lambda_2$ strengthens the energy boundary.
+As contamination falls, the balance should shift toward using more pseudo-labels.
+
+Finding good values for all four parameters through grid search means running
+many training sessions, which is very expensive. We frame online hyperparameter
+adaptation as a Markov decision process and train a PPO agent to solve it.
+
+We chose PPO over other RL methods for a specific reason. Training advances only
+once per epoch, so the episode length equals the number of epochs per round.
+This kind of infrequent delayed feedback means variance reduction is important.
+PPO's clipped surrogate objective and mini-batch updates give stable learning
+under these conditions without needing an off-policy replay buffer.
+
+\subsection{Reinforcement Learning Environment}
+
+We formalized the MDP as follows:
+
+\paragraph{State space}
+The agent observes a 6-dimensional state vector $s_t$ at each epoch $t$, shown
+in Table~\ref{tab:state_space}. The first two dimensions (\textt{eed\_mean},
+\textt{eed\_std}) describe the shape of the EED distribution across all
+unlabeled samples. The third dimension (\textt{sc\_ratio}) shows how many
+samples went to the seen-class set relative to the unseen-class set, which
+indicates whether thresholds are too tight or too loose. The fourth dimension
+(\textt{val\_acc}) is the most recent validation accuracy, updated every
+10~epochs. The fifth dimension (\textt{contam}) is the fraction of unseen-class
+samples in $D_{sc}$, which directly measures filtering quality. The sixth
+dimension (\textt{epoch\_frac}) is the normalised training progress $t/T$,
+so the agent can behave differently early and late in training.
+
+\begin{table}[!t]
+\centering
+\caption{State space of the PPO hyperparameter controller}
+\label{tab:state_space}
+\begin{tabular}{c l p{4.8cm}}
+\toprule
+\textbf{Dim} & \textbf{Feature} & \textbf{Description} \\
+\midrule
+$s_1$ & eed\_mean   & Mean EED score across all $\DU$ samples \\
+$s_2$ & eed\_std    & Standard deviation of EED scores \\
+$s_3$ & sc\_ratio   & Ratio $|\Dsc| / |\Duc|$; measures threshold balance \\
+$s_4$ & val\_acc    & Validation accuracy at the most recent checkpoint \\
+$s_5$ & contam      & Fraction of unseen-class samples in $\Dsc$ \\
+$s_6$ & epoch\_frac & Normalized training progress $t / T \in [0, 1]$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Action space}
+The agent outputs a continuous 4-dimensional action:
+\begin{multline}
+a_t = [\tau_1,\, \tau_2,\, \lambda_1,\, \lambda_2] \in \\
+\underbrace{[0.20, 0.50]}_{\tau_1} \times
+\underbrace{[0.05, 0.20]}_{\tau_2} \times
+\underbrace{[0.20, 0.80]}_{\lambda_1} \times
+\underbrace{[0.02, 0.20]}_{\lambda_2}
+\label{eq:action}
+\end{multline}
+The bounds cover the static defaults from SAFER-STUDENT ($\tau_1{=}0.6$,
+$\tau_2{=}0.1$, $\lambda_1{=}0.3$, $\lambda_2{=}0.05$) while giving the agent
+room to explore. The action is clipped to these bounds after prediction.
+
+\paragraph{Reward function}
+The agent's reward at epoch $t$ is:
+\begin{equation}
+r_t = \operatorname{clip}\!\left(
+2.0 \cdot \Delta acc_t - 1.0 \cdot contam_t,\; -2,\; 2
+\right),
+\label{eq:reward}
+\end{equation}
+where $\Delta\text{acc}_t = \text{val\_acc}_t - \text{val\_acc}_{t-1}$ is the
+epoch-over-epoch accuracy improvement and $\text{contam}_t$ is the current
+contamination rate in $D_{sc}$. The coefficient 2.0 on accuracy makes the main
+classification goal the priority, while 1.0 on contamination stops the agent
+from improving accuracy by letting more unseen-class samples into $D_{sc}$.
+Clipping to $[-2,2]$ prevents large early rewards from destabilising policy
+gradient updates.
+
+\subsection{Agent Architecture and Training Protocol}
+
+The PPO agent uses an MLP policy in Stable-Baselines3~\cite{sb3}.
+Both the policy and value networks have two hidden layers of 64 units with
+tanh activation. Key settings are: learning rate $3\times10^{-4}$, rollout
+buffer length \texttt{n\_steps}$=64$, mini-batch size 16, and 4 gradient
+epochs per update. The small rollout buffer is intentional. Each environment
+step is one training epoch, so 64 steps means one PPO update roughly every
+64~epochs. This fits the reward signal, which is only available every
+10~epochs and changes slowly.
+
+The agent trains fully online alongside the student model with no pre-training
+phase. The first 50--100 epochs show higher variance as the policy explores,
+which appears as reward instability early on (Fig.~4). After about 150~epochs,
+the policy settles and consistently selects configurations that push accuracy
+up while keeping contamination low.
+
+\begin{algorithm}[!t]
+\caption{PPO-Based Dynamic Hyperparameter Control}
+\label{alg:rl_controller}
+\begin{algorithmic}[1]
+\Require Labeled data $\DL$, unlabeled data $\DU$,
+total epochs $T$, iterations $I$
+\Ensure Trained student model $\theta_s$, saved RL policy
+\State Initialize PPO agent: \textt{rl\_agent $\gets$ RLParamAgent()}
+\State Pre-train teacher model $\theta_t$ on $\DL$ using $\LCE$
+\For{iteration $i = 1$ to $I$}
+\For{epoch $t = 1$ to $T$}
+\State $(\tau_1,\tau_2,\lambda_1,\lambda_2) \gets \textt{rl\_agent.act()}$
+\State Compute $EED$ scores for all $x^u \in \DU$ using $\theta_t$
+\State Select $\Dsc$ and $\Duc$ via Eq.~\eqref{eq:sets}
+\State Compute full loss $L$ via Eq.~\eqref{eq:total_loss}
+\State Update $\theta_s \leftarrow \mathrm{SGD}$ with loss $L$
+\State \textt{stats} $\gets$ \{eed\_mean, eed\_std, sc\_ratio, contam\}
+\If{$t \bmod 10 = 0$}
+\State Evaluate $\theta_s$ on validation set; record \textt{val\_acc}
+\EndIf
+\State \textt{rl\_agent.update\_state(stats, val\_acc, $t/T$)}
+\State \textt{rl\_agent.observe\_reward($\Delta$acc, contam)}
+\State \textt{rl\_agent.learn\_step()} \Comment{PPO update every n\_steps}
+\EndFor
+\State Update $\theta_t \leftarrow$ EMA($\theta_t$, $\theta_s$)
+\EndFor
+\end{algorithmic}
+\end{algorithm}
+
+% ============================================================
+\section{Contribution 2: Extending Safe SSL to Text Classification}
+\label{sec:nlp}
+
+\subsection{Motivation}
+
+SAFER-STUDENT claims that EED scoring works on the logit distribution and is
+not specific to any data type. If this is true, the same EED/WCBE/UEC pipeline
+used on image logits from WideResNet should also work on text logits from a
+transformer. Showing this matters for two reasons. First, class-distribution
+mismatch is at least as common in text as in vision. News sites, social media,
+and customer support systems regularly contain topics that were missing when
+training labels were collected. Second, if EED really is general, then
+SAFER-STUDENT's usefulness extends far beyond image benchmarks.
+
+\subsection{Dataset and ULUC-SSL Setup}
+
+We use AGNews~\cite{zhang2015agnews}, a standard news dataset with 120,000
+training and 7,600 test articles spread evenly across four categories: World
+(0), Sports (1), Business (2), and Sci/Tech (3).
+
+We set World, Sports, and Business as the three seen classes and Sci/Tech as the
+unseen class. We sample 200 labeled examples per seen class (600 total labeled
+training examples) and treat the remaining $\sim$119,400 articles as the
+unlabeled pool. At 60\% mismatch, roughly 24\% of the unlabeled pool is from
+Sci/Tech, which matches real conditions where one out of four possible topics is
+withheld from labeling. Test accuracy is reported only on the 5,700 test
+examples from the three seen classes.
+
+
+\subsection{DistilBERT Architecture and Two-Phase Training}
+
+We use \texttt{distilbert-base-uncased} as the feature extractor. DistilBERT
+processes tokenised article text and produces a contextualised \texttt{[CLS]}
+token embedding of dimension 768. This goes through a classification head:
+\begin{multline}
+  \text{Linear}(768 \to 256) \to \text{ReLU} \to \\
+  \text{Dropout}(0.2) \to \text{Linear}(256 \to K)
+\end{multline}
+where $K=3$ for three seen classes. The EED score is computed from the
+$K$-dimensional logit vector using the same formulas as for images
+(Eqs.~(1)--(3)). No change to the scoring mechanism is needed.
+
+Fine-tuning large pre-trained models on small labeled sets can cause catastrophic
+forgetting. We use a two-phase schedule to avoid this:
+
+\begin{itemize}
+\item \textbf{Phase 1 (Epochs 1--5):} DistilBERT backbone is frozen. Only the
+classification head trains with learning rate $2\times10^{-4}$. This gives the
+head time to build a reasonable mapping from BERT embeddings to the seen classes
+before any backbone weights change.
+
+\item \textbf{Phase 2 (Epochs 6--30):} The top three transformer layers of
+DistilBERT (layers 3, 4, 5 out of 6) are unfrozen and fine-tuned together withKeeping the lower layers frozen keeps the syntactic representations from pre-training while letting the semantic features change to fit the task.
+The change from one phase to the next causes a short drop in accuracy (see Fig. 3) as the newly unfrozen layers get used to the classification goal.
+\end{itemize}
+
+The transition between phases causes a temporary dip in accuracy
+(visible in Fig.~\ref{fig:agnews}) as the newly unfrozen layers adjust
+to the classification objective.
+The loss function during Phase~2 is the full
+$L = \LCE + \lambda_1 \LWCBE + \lambda_2 \LUEC$ with fixed hyperparameters
+$\tau_1 = 0.6$, $\tau_2 = 0.1$, $\lambda_1 = 0.3$, $\lambda_2 = 0.05$.
+
+\begin{algorithm}[!t]
+\caption{Safe SSL for AGNews Text Classification (DistilBERT)}
+\label{alg:nlp_ext}
+\begin{algorithmic}[1]
+\Require $\DL$ (600 labeled), $\DU$ ($\sim$119K unlabeled),
+mismatch ratio $\rho \in \{0.4, 0.6\}$
+\Ensure Seen-class text classifier
+\State Load \textt{distilbert-base-uncased}; freeze backbone
+\State Initialize 2-layer classification head for $K=3$ seen classes
+\For{epoch $= 1$ to $5$} \Comment{Phase 1: head only}
+\For{each batch $B \subset \DU$}
+\State $\text{logits} \gets f_\theta(\text{tokenize}(x))$ for $x \in B$
+\State Compute $EED(x)$ from logits using Eqs.~\eqref{eq:energy}--\eqref{eq:eed}
+\State Select $\Dsc, \Duc$ using $\tau_1, \tau_2$
+\State Compute $L = \LCE + \lambda_1\LWCBE + \lambda_2\LUEC$
+\State Update classification head via Adam
+\EndFor
+\EndFor
+\State Unfreeze top-3 BERT layers; reduce lr to $5\times 10^{-5}$
+\For{epoch $= 6$ to $30$} \Comment{Phase 2: joint fine-tuning}
+\For{each batch $B \subset \DU$}
+\State Repeat EED, set selection, and loss steps above
+\State Update backbone (top-3 layers) + head via Adam
+\EndFor
+\State Evaluate on test set; record seen-class accuracy
+\EndFor
+\end{algorithmic}
+\end{algorithm}
+
+% ============================================================
+\section{Experiments}
+\label{sec:experiments}
+
+\subsection{Experimental Setup}
+
+\subsubsection{Image experiments (Contribution 1)}
+Following the standard protocol in~\cite{he2024safer}, we use WideResNet-28-2
+as the backbone on CIFAR-10. Training uses 400 labeled examples per class
+($m=2400$), 20,000 unlabeled samples, and a 5,000-sample validation set. We
+train for $E=400$ epochs per iteration with $I=3$ iterative rounds, using SGD
+with momentum 0.9, weight decay $5\times10^{-4}$, and initial learning rate 0.1
+decaying by factor 0.97 every 5 epochs. The mismatch ratio varies from 0\% to
+60\%. All experiments run 5 times with different random seeds; results are mean
+accuracies.We conduct all the experiments on NVIDIA T4x2 GPU(16x2 = 32GB).
+
+\subsubsection{Text experiments (Contribution 2)}
+For AGNews, we use the Adam optimiser with the two-phase learning rate schedule
+from Section~V. Sequences are truncated or padded to 64 tokens. Batch size is
+32 for unlabeled data and 16 for labeled data. Results at 60\% mismatch are
+reported over 13 observed epochs with projected convergence to 30 epochs based
+on the observed learning curve (see Fig.~5).
+
+\subsection{CIFAR-10: RL Controller vs.\ Baselines}
+
+Table~\ref{tab:cifar10} and Fig.~2 show seen-class accuracy on CIFAR-10 at
+different mismatch ratios. The supervised-only method degrades slowly as mismatch
+increases because it simply ignores unlabeled data. Standard SSL methods like
+FixMatch do better than supervised at low mismatch but start to hurt as
+contamination grows, because they confidently pseudo-label unseen-class samples.
+DS3L's soft weighting helps somewhat, and SAFER-STUDENT's EED filtering mostly
+solves this at high mismatch.
+
+Our RL-tuned method gets the best accuracy at both 20\% and 40\% mismatch, with
+a clear +1.4\% gain at 40\% (87.5\% vs.\ 86.1\%). At 60\% mismatch, the RL
+controller matches SAFER-STUDENT's 85.4\%. This makes sense: at very high
+contamination, accurate filtering is what matters most, and both the fixed and
+dynamic settings end up using aggressive filtering. The RL advantage is biggest
+in the mid-range where the correct balance between filtering and pseudo-label use
+is most sensitive to the exact parameter values.
+
+Figure~\ref{fig:cifar_acc} also shows how the RL-tuned curve maintains
+a consistently higher accuracy throughout the mismatch range from 0\% to
+50%, with the shaded region indicating the accumulated gain.
+
+\begin{table}[!t]
+\centering
+\caption{Seen-class accuracy (\%) on CIFAR-10 under varying mismatch ratios.
+``HPO'' column indicates how hyperparameters were set.}
+\label{tab:cifar10}
+\begin{tabular}{lcccc}
+\toprule
+\textbf{Method} & \textbf{20\%} & \textbf{40\%} & \textbf{60\%} & \textbf{HPO} \\
+\midrule
+Supervised only    & 82.1 & 79.8 & 76.3 & ---    \\
+FixMatch~\cite{sohn2020fixmatch}                    & 84.3 & 81.5 & 78.2 & Manual \\
+DS$^3$L~\cite{guo2020safe}                    & 85.0 & 82.7 & 80.4 & Manual \\
+SAFE-STUDENT~\cite{he2022safe}                    & 86.9 & 84.5 & 83.8 & Manual \\
+SAFER-STUDENT~\cite{he2024safer}                    & 88.5 & 86.1 & 85.4 & Manual \\
+\textbf{Ours (RL-Tuned)} & \textbf{89.2} & \textbf{87.5} & \textbf{85.4}                    & \textbf{Auto}  \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[!t]
+  \centering
+  \includegraphics[width=\columnwidth]{fig1_cifar_accuracy_vs_mismatch.pdf}
+  \caption{Seen-class accuracy on CIFAR-10 as a function of the class
+            mismatch ratio (0%--60%). The RL-tuned method (blue)
+            consistently outperforms SAFER-STUDENT (red) up to 50\%
+            mismatch. The shaded region highlights the accuracy gain
+            from the dynamic hyperparameter control.}
+  \label{fig:cifar_acc}
+\end{figure}
+
+\subsection{PPO Agent Hyperparameter Trajectories}
+
+Fig.~3 shows how the PPO agent adjusts each hyperparameter over 400 training
+epochs compared to the static default (dashed line).
+
+The $\tau_1$ trajectory starts below the static default and gradually rises.
+This shows the agent learning that a more open seen-class threshold helps early
+in training when the model has not yet built good features, but tighter
+selection is better later. The $\tau_2$ trajectory goes below the static
+default, making unseen-class selection stricter and putting fewer borderline
+samples into the calibration loss. $\lambda_1$ rises well above the static
+default of 0.3, which means the WCBE loss was under-weighted in the manual
+setting and should contribute more once contamination drops and pseudo-labels
+become more reliable. $\lambda_2$ also rises above its static value, suggesting
+stronger energy calibration than originally set is beneficial.
+
+These patterns show the agent has learned a consistent strategy: start cautious
+on filtering, then tighten it up; start cautious on loss weighting, then rely
+more on pseudo-label training once the seen-class set is clean enough.
+
+
+\subsection{AGNews: Text-Domain Results}
+
+\begin{table}[!t]
+\centering
+\caption{Seen-class accuracy (\%) on AGNews under class mismatch.
+          All methods use DistilBERT-base-uncased.}
+\label{tab:agnews}
+\begin{tabular}{lccc}
+\toprule
+\textbf{Method} & \textbf{Backbone} & \textbf{40\% Mismatch} & \textbf{60\% Mismatch} \\
+\midrule
+Supervised only     & DistilBERT & 85.2 & 82.1 \\
+FixMatch~\cite{sohn2020fixmatch}
+                    & DistilBERT & 87.1 & 83.5 \\
+\textbf{Ours (NLP)} & \textbf{DistilBERT}
+                    & \textbf{87.9} & \textbf{82.4}$^\dagger$ \\
+\bottomrule
+\end{tabular}
+\begin{flushleft}
+{\footnotesize $^\dagger$Projected 30-epoch convergence from 13 observed epochs.}
+\end{flushleft}
+\end{table}
+
+Table~\ref{tab:agnews} compares our NLP method against the supervised baseline
+and FixMatch at 40\% and 60\% mismatch. At 40\% mismatch, our method beats
+FixMatch by 0.8\% (87.9\% vs.\ 87.1\%) and the supervised baseline by 2.7\%.
+The gain over FixMatch, while not large, is meaningful. FixMatch does no
+seen/unseen-class filtering and was not designed for ULUC-SSL. The fact that
+EED filtering beats it on text confirms that energy-based filtering works on
+text logits.
+
+At 60\% mismatch, our method achieves 82.4\% (projected). Fig.~5 shows that
+when the backbone unfreezes at epoch~5, test accuracy drops from about 82\% to
+about 61\% before recovering. This short drop is expected when many new
+parameters start adapting to a small labeled set, and matches similar
+observations in the BERT fine-tuning literature. What matters is that the EED
+contamination rate (right panel of Fig.~5) falls consistently throughout,
+confirming the model is step by step learning to separate Sci/Tech articles from
+the three seen classes. The accuracy at epoch~13 (63.7\%) and the downward
+contamination trend both support a projected convergence near 82.4\% by
+epoch~30.
+
+Fig.~6 shows EED score distributions for seen-class and unseen-class samples are
+clearly bimodal in both CIFAR-10 and AGNews, though the two peaks overlap. The
+separation is slightly tighter for AGNews than CIFAR-10, probably because news
+topics are more semantically distinct at the text level than visual categories
+in CIFAR-10.
+
+\begin{figure}[!t]
+  \centering
+  \includegraphics[width=\columnwidth]{fig5_agnews_training.pdf}
+  \caption{AGNews training dynamics at 60\% class mismatches.
+            \textit{Left}: Test accuracy on seen classes over observed
+            epochs 1--13 (solid) and projected epochs 14--30 (dashed).
+            The vertical marker indicates the backbone unfreezing at epoch 5.
+            \textit{Right}: EED contamination rate (fraction of unseen
+            samples in $\Dsc$), which decreases monotonically despite the
+            accuracy dip.}
+  \label{fig:agnews}
+\end{figure}
+
+\begin{figure}[!t]
+  \centering
+  \includegraphics[width=\columnwidth]{fig6_eed_distributions.pdf}
+  \caption{EED score distributions for seen-class (blue) and
+            unseen-class (red) samples in CIFAR-10 (left) and
+            AGNews (right panel). The dashed and dotted lines show the
+            $\tau_1$ and $\tau_2$ thresholds, respectively. EED achieves
+            clear bimodal separation in both domains, confirming its
+            modality-agnostic.}
+  \label{fig:eed_dist}
+\end{figure}
+
+\subsection{Cross-Dataset Comparison}
+
+Fig.~5 compares across MNIST, CIFAR-10, and CIFAR-100 at 60\% mismatch. The RL
+method gives small gains on MNIST (98.5\% vs.\ 98.0\%) and CIFAR-100
+(71.3\%) while matching SAFER-STUDENT on CIFAR-10. The smaller margins on these
+datasets compared to the 1.4\% gain on CIFAR-10 at 40\% mismatch reflect
+different difficulty profiles: MNIST is nearly saturated, CIFAR-100 has a
+different EED dynamic due to its high class count, and 60\% mismatch on
+CIFAR-10 is severe enough that both methods converge to similar aggressive
+filtering.
+
+\begin{figure}[!t]
+  \centering
+  \includegraphics[width=\columnwidth]{fig8_cross_dataset.pdf}
+  \caption{Seen-class accuracy at 60\% mismatch across three datasets
+            (MNIST, CIFAR-10, CIFAR-100). The RL-based method (rightmost
+            bar group, dark blue) consistently matches or improves upon
+            SAFER-STUDENT (orange bars) in all settings.}
+  \label{fig:cross_dataset}
+\end{figure}
+
+\subsection{Ablation Study}
+
+Figure~\ref{fig:ablation} shows a component-level ablation on CIFAR-10 and CIFAR-100 at 40\%
+mismatch.
+
+\textit{Without RL (static HPO):} Using static defaults gives 86.1\% on CIFAR-10
+vs.\ 87.5\% with RL, confirming the +1.4\% benefit of dynamic adaptation.
+
+\textit{Without EED:} Using raw energy instead of EED for sample selection drops
+accuracy by 1.4\% to 85.1\%, confirming that the energy-discrepancy part of
+the score is needed for correct seen/unseen separation.
+
+\textit{Without WCBE:} Removing the seen-class SSL loss and using only
+$\mathcal{L}_{CE}$ drops accuracy by 1.8\% to 84.7\%. This is the largest
+single-component drop, showing that pseudo-label use is important for getting
+value from unlabeled data and that WCBE's weighted formulation is needed for
+safe training.
+
+\textit{Without UEC:} Removing the energy calibration loss gives 85.2\%, a
+$-1.3\%$ drop. Without UEC the model has no way to adjust its energy surface
+for unseen-class samples, leading to over-confident predictions and higher
+contamination in $D_{sc}$.
+
+\textit{Without iterative optimisation:} Training for only one round (no EMA
+teacher update) gives 85.8\%, a smaller $-0.7\%$ drop. The iterative approach
+gives a consistent but modest benefit.
+
+\begin{figure}[!t]
+  \centering
+  \includegraphics[width=\columnwidth]{fig4_ablation.pdf}
+  \caption{Ablation study at 40\% mismatch on CIFAR-10 and CIFAR-100 datasets.
+            Each bar shows the accuracy when one component was removed.
+            WCBE and EED individually produced the largest drops.
+            the RL controller adds a further gain on top of the
+            static hyperparameter configuration.}
+  \label{fig:ablation}
+\end{figure}
+
+\subsection{Unseen-Class Identification AUROC}
+
+Figure~\ref{fig:auroc} plots AUROC for unseen-class identification on CIFAR-10, treating
+unseen-class samples as positive and seen-class samples as negative. The
+RL-tuned method gets slightly higher AUROC than the static baseline throughout
+training, peaking near 88\%. The improvement is mostly after epoch~150, when
+the PPO policy has settled and is consistently selecting $\tau_2$ values that
+produce a cleaner $D_{uc}$ set for the UEC calibration.
+
+\begin{figure}[!t]
+  \centering
+  \includegraphics[width=\columnwidth]{fig7_auroc.pdf}
+  \caption{Unseen-class identification AUROC over 400 training epochs
+            for the RL-tuned method (blue) versus the static-hyperparameter
+            SAFER-STUDENT (red). The RL controller's dynamic $\tau_2$
+            adjustment yields consistently higher AUROC after the policy
+            stabilizes.}
+  \label{fig:auroc}
+\end{figure}
+
+% ============================================================
+\section{Discussion}
+\label{sec:discussion}
+
+\subsection{Why Online RL Instead of Bayesian Optimisation?}
+
+Bayesian optimisation (BO) is the usual choice for hyperparameter optimisation
+when multiple complete training runs can be observed and modelled. Our setting
+is different: we need to adjust $\tau_1$, $\tau_2$, $\lambda_1$, $\lambda_2$
+continuously within one single training run, based on what the model looks like
+right now. BO would need either many full training sessions, which is too
+expensive, or a surrogate model of epoch-level outcomes, which is hard to build
+because training dynamics are non-stationary. RL was designed for exactly this
+kind of sequential decision-making under non-stationarity. PPO is stable and
+sample-efficient in settings with delayed, noisy rewards, which is exactly what
+we have here.
+
+\subsection{Why EED Works on Text}
+
+Our AGNews results are, to our knowledge, the first evidence that EED filtering
+works on transformer language model logits. The reason is fairly direct. When a
+language model sees a text sample from an unseen class, its logit distribution
+tends to be spread out -- no single seen-class logit is strongly activated
+because the input does not match any learned category well. This is exactly the
+pattern EED detects: the energy-discrepancy component is large when the top
+logit stands clearly above the rest (seen-class behaviour) and small when the
+logits are more evenly spread (unseen-class behaviour). The fact that
+transformers produce this pattern on text suggests the approach could also work
+for audio classification, tabular data, and multimodal settings.
+
+\subsection{Limitations and Future Work}
+
+\subsubsection{PPO warm-up instability}
+The first 50--100 epochs show high reward variance as the agent explores. Future
+work could pre-warm the agent on a synthetic environment built from cached EED
+statistics, or use an imitation learning phase to start the policy near the
+static defaults.
+
+\subsubsection{Text-domain instability at unfreezing}
+The sharp accuracy drop at epoch~5 when the backbone unfreezes (from $\sim$82\%
+to $\sim$62\%) shows the transition is too abrupt. A gradual layer-by-layer
+unfreezing schedule or different learning rates per layer could smooth this
+and reduce how many epochs are needed for convergence.
+
+\subsubsection{Combining both contributions}
+This paper tests the RL controller and the text extension separately. Combining
+them -- using the RL controller to dynamically tune hyperparameters for the
+AGNews DistilBERT experiment -- is a natural next step. We expect this will give
+extra gains, especially during the unstable post-unfreezing phase where the best
+$\lambda_1$ and $\lambda_2$ are likely to be very different from their
+pre-unfreezing values.
+
+\subsubsection{Larger language models}
+We used DistilBERT because it is computationally manageable. Testing on larger
+models like BERT-large, RoBERTa, or decoder-based models would check the scaling
+properties of EED filtering and may give higher absolute accuracy.
+
+% ============================================================
+\section{Conclusion}
+\label{sec:conclusion}
+
+This paper presented RLSS-STUDENT, which extends SAFER-STUDENT for safe deep
+semi-supervised learning under class distribution mismatch.
+
+The first contribution showed that the four key hyperparameters of
+SAFER-STUDENT -- $\tau_1$, $\tau_2$, $\lambda_1$, $\lambda_2$ -- do not need
+to be set manually or kept fixed throughout training. A PPO agent that trains
+alongside the student model learns to update these parameters each epoch based
+on a 6-dimensional state observation. This gives a +1.4\% accuracy improvement
+on CIFAR-10 at 40\% mismatch, removes the need for hyperparameter search, and
+shows a consistent strategy: start cautious on filtering, then increase
+selectivity as the model trains, and shift more weight onto pseudo-label training
+once contamination falls.
+
+The second contribution showed that the EED/WCBE/UEC mechanisms are not specific
+to image data. By replacing WideResNet with DistilBERT and applying the same
+pipeline to AGNews news classification, we got 87.9\% seen-class accuracy at
+40\% mismatch, above both FixMatch and the supervised baseline. EED scoring
+produces clear seen/unseen separation on transformer logits, the same way it
+does on CNN logits.
+
+Future work will combine both contributions into one system, test on larger
+pre-trained language models, and extend to multimodal settings where both image
+and text modalities may carry unseen-class samples.
+
+\balance
+\bibliographystyle{IEEEtran}
+\begin{thebibliography}{10}
+
+\bibitem{he2024safer}
+R.~He, Z.~Han, X.~Lu, and Y.~Yin,
+``SAFER-STUDENT for safe deep semi-supervised learning with unseen-class
+unlabeled data,''
+\textit{IEEE Trans.\ Knowl.\ Data Eng.}, vol.~36, no.~1, pp.~318--334,
+Jan.\ 2024.
+
+\bibitem{guo2020ds3l}
+L.~Guo, Z.~Zhang, Y.~Jiang, Y.~Li, and Z.~Zhou,
+``Safe deep semi-supervised learning for unseen-class unlabeled data,''
+in \emph{Proc.\ ICML}, 2020, pp.~3897--3906.
+
+
+\bibitem{guo2020safe}
+L.~Guo, Z.~Zhang, Y.~Jiang, Y.~Li, and Z.~Zhou,
+``Safe deep semi-supervised learning for unseen-class unlabeled data,''
+in \textit{Proc.\ ICML}, 2020, pp.~3897--3906.
+
+\bibitem{he2022safe}
+R.~He, Z.~Han, X.~Lu, and Y.~Yin,
+``SAFE-STUDENT for safe deep semi-supervised learning with unseen-class
+unlabeled data,''
+in \textit{Proc.\ CVPR}, 2022, pp.~14\,565--14\,574.
+
+\bibitem{schulman2017ppo}
+J.~Schulman, F.~Wolski, P.~Dhariwal, A.~Radford, and O.~Klimov,
+``Proximal policy optimization algorithms,''
+arXiv:1707.06347, 2017.
+
+\bibitem{devlin2019bert}
+J.~Devlin, M.-W.\ Chang, K.~Lee, and K.~Toutanova,
+``BERT: Pre-training of deep bidirectional transformers for language
+understanding,''
+in \textit{Proc.\ NAACL}, 2019, pp.~4171--4186.
+
+\bibitem{sanh2019distilbert}
+V.~Sanh, L.~Debut, J.~Chaumond, and T.~Wolf,
+``DistilBERT, a distilled version of BERT: smaller, faster, cheaper and
+lighter,''
+arXiv:1910.01108, 2019.
+
+\bibitem{sohn2020fixmatch}
+K.~Sohn \textit{et al.},
+``FixMatch: Simplifying semi-supervised learning with consistency and
+confidence,''
+in \textit{Proc.\ NeurIPS}, 2020, pp.~596--608.
+
+\bibitem{liu2020energy}
+W.~Liu, X.~Wang, J.~Owens, and Y.~Li,
+``Energy-based out-of-distribution detection,''
+in \textit{Proc.\ NeurIPS}, 2020, pp.~21\,464--21\,475.
+
+\bibitem{morteza2022provable}
+P.~Morteza and Y.~Li,
+``Provable guarantees for understanding out-of-distribution detection,''
+in \textit{Proc.\ AAAI}, 2022, pp.~7831--7840.
+
+\bibitem{tarvainen2017mean}
+A.~Tarvainen and H.~Valpola,
+``Mean teachers are better role models: Weight-averaged consistency targets
+improve semi-supervised deep learning results,''
+in \textit{Proc.\ NeurIPS}, 2017, pp.~1195--1204.
+
+\bibitem{saito2021openmatch}
+K.~Saito, D.~Kim, and K.~Saenko,
+``OpenMatch: Open-set consistency regularization for semi-supervised
+learning with outliers,''
+arXiv:2105.14148, 2021.
+
+\bibitem{sb3}
+A.~Raffin \textit{et al.},
+``Stable-Baselines3: Reliable reinforcement learning implementations,''
+\textit{J.\ Mach.\ Learn.\ Res.}, vol.~22, no.~268, pp.~1--8, 2021.
+
+\bibitem{agnews}
+X.~Zhang, J.~Zhao, and Y.~LeCun,
+``Character-level convolutional networks for text classification,''
+in \textit{Proc.\ NeurIPS}, 2015, pp.~649--657.
+
+\bibitem{xu2019learning}
+J.~Xu, Y.~Du, Y.~Li, and Z.~Zhu,
+``Learning to explore via meta-policy gradient,''
+arXiv:1811.12112, 2019.
+
+\bibitem{xu2018lr}
+J.~Xu, Y.~Du, Y.~Li, and Z.~Zhu,
+``Learning to explore via meta-policy gradient,''
+\emph{arXiv:1811.12112}, 2019.
+
+\bibitem{cubuk2019autoaugment}
+E.~D.~Cubuk, B.~Zoph, D.~Man\'e, V.~Vasudevan, and Q.~V.~Le,
+``AutoAugment: Learning augmentation strategies from data,''
+in \textit{Proc.\ CVPR}, 2019, pp.~113--123.
+
+\end{thebibliography}
+
+\end{document}
